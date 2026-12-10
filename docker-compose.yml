@@ -1,0 +1,9 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:19860:19860"
+    volumes:
+      - rackcache:/state
+volumes:
+  rackcache:
