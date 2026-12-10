@@ -7,11 +7,18 @@ def initial_checkpoint():
     return Checkpoint().dump()
 
 
-def feed(checkpoint, block):
+def feed_full(checkpoint, block):
+    """Decode one fragment and return ``(checkpoint_dict, Parsed)``."""
     if not isinstance(block, bytes):
         raise ValueError('upload fragments must be bytes')
     parsed = decode(Checkpoint.load(checkpoint), block)
-    return parsed.checkpoint.dump(), parsed.pages
+    return parsed.checkpoint.dump(), parsed
+
+
+def feed(checkpoint, block):
+    """Backwards-compatible feed returning ``(checkpoint_dict, P records)``."""
+    new_checkpoint, parsed = feed_full(checkpoint, block)
+    return new_checkpoint, parsed.pages
 
 
 def inspect(checkpoint):
@@ -55,17 +62,26 @@ def scan_blocks(blocks):
     checkpoint = initial_checkpoint()
     sources = sha256()
     slots = set()
+    c_members = 0
+    quarantined = 0
     largest_pending = 0
     for block in blocks:
-        checkpoint, records = feed(checkpoint, block)
+        checkpoint, parsed = feed_full(checkpoint, block)
         largest_pending = max(largest_pending, len(checkpoint['pending']) // 2)
-        for record in records:
+        for record in parsed.pages:
             slots.add(record.slot)
             sources.update(pack('>BII', record.slot, record.start, record.end))
             sources.update(bytes.fromhex(record.value))
+        for piece in parsed.slices:
+            slots.add(piece.slot)
+            sources.update(pack('>BII', piece.slot, piece.start, piece.end))
+            sources.update(bytes.fromhex(piece.value))
+        c_members += len({piece.start for piece in parsed.slices})
+        quarantined += len(parsed.quarantine)
     count = require_sealed(checkpoint)
     return {'records': count, 'bytes': checkpoint['offset'], 'slots': sorted(slots),
-            'record_digest': sources.hexdigest(), 'max_pending': largest_pending}
+            'record_digest': sources.hexdigest(), 'max_pending': largest_pending,
+            'c_members': c_members, 'quarantined': quarantined}
 
 
 def inspect_file(file, width):

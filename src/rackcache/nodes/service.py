@@ -45,6 +45,16 @@ def apply(db, current, pages, ticket, bundle, changes):
     return revision
 
 
+def restore_page(db, current, slot, value, ticket, request):
+    """Write one receipt-backed page without touching any other resident page."""
+    pages = current.pages.copy()
+    pages[str(slot)] = value
+    revision = inventory.write_pages(db, current, pages)
+    inventory.note(db, current.name, revision, 'repair',
+                   {'ticket': ticket, 'request': request, 'slot': slot, 'value': value})
+    return revision
+
+
 def history(db, node, since=0, limit=100):
     current = lookup(db, node)
     if type(since) is not int or since < 0:

@@ -42,8 +42,9 @@ def append(db, tape, offset, block):
         }
     if offset != current.checkpoint['offset']:
         raise ValueError(f'next byte must be {current.checkpoint["offset"]}')
-    new, pages = wire.feed(current.checkpoint, block)
-    journal.commit_fragment(db, tape, submitted, new, pages)
+    new, parsed = wire.feed_full(current.checkpoint, block)
+    journal.commit_fragment(db, tape, submitted, new, parsed.pages,
+                           parsed.slices, parsed.quarantine)
     return {
         'tape': tape,
         'retried': False,
@@ -58,6 +59,7 @@ def status(db, tape):
         'model': current.model,
         **wire.inspect(current.checkpoint),
         **journal.source_stats(db, tape),
+        **journal.counts(db, tape),
     }
 
 
@@ -65,6 +67,19 @@ def sealed_pages(db, tape):
     current = lookup(db, tape)
     seal_counters(db, current)
     return current, journal.pages(db, tape)
+
+
+def sealed_evidence(db, tape):
+    """Return the sealed checkpoint plus all P, F-slice and quarantine rows."""
+    current = lookup(db, tape)
+    seal_counters(db, current)
+    return (current, journal.pages(db, tape).fetchall(),
+            journal.slices(db, tape).fetchall(),
+            journal.quarantine(db, tape).fetchall())
+
+
+def tape_has_compressed(db, tape):
+    return journal.counts(db, tape)['c_records'] > 0
 
 
 def trace(db, tape, start=0, limit=20):
@@ -77,14 +92,27 @@ def trace(db, tape, start=0, limit=20):
                  for row in journal.fragment_window(db, tape, start, limit)]
     records = [{'range': [row['low'], row['high']], 'slot': row['slot'], 'value': row['value']}
                for row in journal.page_window(db, tape, start, limit)]
+    slices = [{
+        'range': [row['low'], row['high']],
+        'slot': row['slot'], 'offset': row['offset'], 'value': row['value'], 'line': row['line_no'],
+    } for row in journal.slice_window(db, tape, start, limit)]
+    quarantined = [{
+        'range': [row['low'], row['high']],
+        'outer_range': [row['outer_low'], row['outer_high']],
+        'reason': row['reason'],
+    } for row in journal.quarantine_window(db, tape, start, limit)]
     return {
         'tape': tape,
         'start': start,
         'offset': current.checkpoint['offset'],
         'fragments': fragments,
         'records': records,
+        'slices': slices,
+        'quarantined': quarantined,
         'next_fragment': fragments[-1]['range'][1] if fragments else None,
         'next_record': records[-1]['range'][1] if records else None,
+        'next_slice': slices[-1]['range'][1] if slices else None,
+        'next_quarantine': quarantined[-1]['range'][1] if quarantined else None,
     }
 
 

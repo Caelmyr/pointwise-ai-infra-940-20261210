@@ -30,6 +30,11 @@ def parser():
     fuzz = commands.add_parser('fuzz')
     fuzz.add_argument('--rounds', type=int, default=60)
     fuzz.add_argument('--seed', type=int, default=1360)
+    verify_c = commands.add_parser('verify-c')
+    verify_c.add_argument('--database', default=None, help='SQLite path (default: fresh temp DB)')
+    verify_c.add_argument('--chunk', type=int, default=5)
+    verify_c.add_argument('--seed', type=int, default=20261210)
+    verify_c.add_argument('--json', action='store_true')
     serve = commands.add_parser('serve')
     serve.add_argument('--host', default='127.0.0.1')
     serve.add_argument('--port', type=int, default=19860)
@@ -57,6 +62,14 @@ def execute(args):
         return diagnostics.bench(args.records, args.chunk, args.rounds)
     if args.command == 'fuzz':
         return diagnostics.fuzz(args.rounds, args.seed)
+    if args.command == 'verify-c':
+        from . import cverify
+        report = cverify.run_acceptance(db_path=args.database, chunk=args.chunk, seed=args.seed)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+        else:
+            print(cverify.format_report(report))
+        return None
 
     text = args.arguments
     if text.startswith('@'):

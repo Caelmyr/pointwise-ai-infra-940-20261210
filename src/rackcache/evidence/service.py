@@ -4,7 +4,14 @@ import json
 from ..uploads import service as uploads
 from ..wire.contracts import SLOT_COUNT
 from .contracts import Capture
-from .reconcile import canonical, compare_findings, fingerprint, origin_by_slot, reconcile, summarize
+from .reconcile import (
+    canonical,
+    compare_findings,
+    fingerprint,
+    origin_by_slot,
+    reconcile_tape,
+    summarize,
+)
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS captures (
@@ -30,6 +37,7 @@ def report(capture, digest):
         'digest': digest,
         'pages': capture.adopted,
         'summary': summarize(capture),
+        'quarantine_count': len(capture.quarantined),
         **capture.payload(),
     }
 
@@ -40,13 +48,23 @@ def freeze(db, capture, tape):
         if row['tape'] != tape:
             raise ValueError('capture already points to a different tape')
         return report(*fetch(db, capture))
-    upload, records = uploads.sealed_pages(db, tape)
-    findings = reconcile(records)
+    upload, page_rows, slice_rows, quarantine_rows = uploads.sealed_evidence(db, tape)
+    findings = reconcile_tape(page_rows, slice_rows)
+    stats = uploads.journal.counts(db, tape)
     count = upload.checkpoint['count']
-    offset = upload.checkpoint['offset']
-    if sum(len(item.ranges) for item in findings) != count:
-        raise ValueError('sealed record count disagrees with accepted page evidence')
-    sealed = Capture(capture, upload.name, upload.model, offset, count, findings)
+    # The seal counter counts P records plus every C with a complete outer
+    # boundary (trusted members and quarantined members alike).
+    if stats['pages'] != sum(1 for _ in page_rows):
+        raise ValueError('sealed P record count disagrees with journal')
+    if stats['pages'] + stats['trusted_c_members'] + stats['quarantined_c_members'] != count:
+        raise ValueError('sealed outer record count disagrees with accepted evidence')
+    quarantined = tuple({
+        'range': [item['low'], item['high']],
+        'outer_range': [item['outer_low'], item['outer_high']],
+        'reason': item['reason'],
+    } for item in quarantine_rows)
+    sealed = Capture(capture, upload.name, upload.model, upload.checkpoint['offset'],
+                     count, findings, quarantined)
     payload = sealed.payload()
     digest = fingerprint(payload)
     db.execute('INSERT INTO captures VALUES (?, ?, ?, ?)', (capture, tape, digest, canonical(payload)))

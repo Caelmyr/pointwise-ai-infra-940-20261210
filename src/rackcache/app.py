@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import contextmanager
 
 from .bundles import service as bundles
+from .dispatch import service as dispatch
 from .evidence import service as evidence
 from .loading import service as loading
 from .nodes import service as nodes
@@ -25,13 +26,21 @@ OPERATIONS = {
     'resident-slots': nodes.status_set, 'evict-many': nodes.evict_many,
     'check-install': loading.check, 'install-trace': loading.trace_bundle,
     'probe-timeline': probes.timeline, 'node-job': probes.node_job,
+    'dispatch': dispatch.dispatch, 'dispatch-view': dispatch.view,
+    'auto-pack': dispatch.dispatch, 'dispatch-status': dispatch.view,
+    'repair': loading.repair, 'repair-view': loading.repair_view,
+    'repair-history': loading.repair_history,
+    'restore': loading.repair, 'restore-view': loading.repair_view,
+    'patch': loading.repair, 'patch-view': loading.repair_view,
 }
 _NAMES = {'tape', 'model', 'capture', 'bundle', 'node', 'ticket', 'job', 'before', 'after'}
 _NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z')
 _READS = {'upload-status', 'capture-view', 'bundle', 'resident', 'node-history',
           'compatibility', 'receipt', 'installs', 'probe-view', 'probe-diff', 'upload-log',
           'capture-diff', 'page-evidence', 'bundle-out', 'resident-slots', 'check-install',
-          'install-trace', 'probe-timeline', 'node-job'}
+          'install-trace', 'probe-timeline', 'node-job',
+          'dispatch-view', 'repair-view', 'repair-history',
+          'dispatch-status', 'restore-view', 'patch-view'}
 
 
 def unique_fields(pairs):
@@ -55,11 +64,18 @@ def connect(path):
     db.row_factory = sqlite3.Row
     try:
         db.execute('PRAGMA foreign_keys=ON')
-        if db.execute('PRAGMA user_version').fetchone()[0] == 0:
+        version = db.execute('PRAGMA user_version').fetchone()[0]
+        schemas = '\n'.join(
+            module.SCHEMA for module in
+            (uploads, evidence, bundles, dispatch, nodes, loading, probes)
+        )
+        if version == 0:
             db.execute('PRAGMA journal_mode=WAL')
-            db.executescript('BEGIN IMMEDIATE;\n' + '\n'.join(
-                module.SCHEMA for module in (uploads, evidence, bundles, nodes, loading, probes)
-            ) + '\nPRAGMA user_version=1;\nCOMMIT;')
+            db.executescript('BEGIN IMMEDIATE;\n' + schemas + '\nPRAGMA user_version=2;\nCOMMIT;')
+        elif version < 2:
+            # Idempotent CREATE TABLE IF NOT EXISTS adds the C-tape and repair
+            # tables to databases created by the KP1-only release.
+            db.executescript('BEGIN IMMEDIATE;\n' + schemas + '\nPRAGMA user_version=2;\nCOMMIT;')
     except BaseException:
         db.close()
         raise
